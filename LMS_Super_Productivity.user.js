@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         LMS → Super Productivity
 // @namespace    https://learn-it.com/
-// @version      0.6
+// @version      0.7
 // @description  Importiert LMS-Aufgaben in Super Productivity und zeigt erledigte Abgaben im LMS an
 // @match        https://lms.learn-it.com/*
 // @grant        GM_getValue
@@ -135,7 +135,7 @@
     // LMS
     // ------------------------------------------------------------
 
-    function getLmsTasks() {
+    function getLmsTasks(isLekPage = false) {
         const rows = document.querySelectorAll(
             ".ilContainerItemsContainer .ilObjListRow"
         );
@@ -168,22 +168,24 @@
                 ""
             );
 
-            // Prefix am Anfang suchen
+            // Projektabgaben benötigen ein Prefix; LEKs werden gesammelt.
+            let prefix = null;
 
-            const prefixMatch =
-                title.match(/^(\[[^\]]+\])/);
+            if (!isLekPage) {
+                const prefixMatch =
+                    title.match(/^(\[[^\]]+\])/);
 
-            if (!prefixMatch) {
-                console.warn(
-                    "Kein Prefix gefunden:",
-                    title
-                );
+                if (!prefixMatch) {
+                    console.warn(
+                        "Kein Prefix gefunden:",
+                        title
+                    );
 
-                return;
+                    return;
+                }
+
+                prefix = prefixMatch[1];
             }
-
-            const prefix =
-                prefixMatch[1];
 
             tasks.push({
                 title: title,
@@ -210,6 +212,12 @@
                     prefix.toUpperCase()
                 );
         });
+    }
+
+    function findLekProject(projects) {
+        return projects.find(project =>
+            project.title.trim().toUpperCase() === "LEKS"
+        );
     }
 
     function findTag(prefix, tags) {
@@ -406,7 +414,9 @@
         // Sicherheit:
         // Nicht auf anderen LMS-Seiten prüfen.
 
-        if (!isProjectAbgabenPage()) {
+        const isLekPage = isLekPageView();
+
+        if (!isTaskListPage()) {
             stopStatusChecking();
             return;
         }
@@ -438,14 +448,15 @@
         // --------------------------------------------------------
 
         const lmsTasks =
-            getLmsTasks();
+            getLmsTasks(isLekPage);
 
         if (lmsTasks.length === 0) {
             return;
         }
 
         // --------------------------------------------------------
-        // Nach Prefix gruppieren
+        // LEKs gehören in ein gemeinsames Projekt, Projektabgaben
+        // werden weiterhin anhand ihres Prefixes gruppiert.
         // --------------------------------------------------------
 
         const groupedTasks =
@@ -453,19 +464,21 @@
 
         for (const task of lmsTasks) {
 
+            const groupKey = isLekPage ? "LEKs" : task.prefix;
+
             if (
                 !groupedTasks.has(
-                    task.prefix
+                    groupKey
                 )
             ) {
                 groupedTasks.set(
-                    task.prefix,
+                    groupKey,
                     []
                 );
             }
 
             groupedTasks
-                .get(task.prefix)
+                .get(groupKey)
                 .push(task);
         }
 
@@ -478,11 +491,9 @@
             of groupedTasks
         ) {
 
-            const project =
-                findProject(
-                    prefix,
-                    projects
-                );
+            const project = isLekPage
+                ? findLekProject(projects)
+                : findProject(prefix, projects);
 
             if (!project) {
                 continue;
@@ -703,10 +714,16 @@
     }
 
     // ------------------------------------------------------------
-    // Projektabgaben-Seite erkennen
+    // Projektabgaben- und LEK-Seiten erkennen
     // ------------------------------------------------------------
 
-    function isProjectAbgabenPage() {
+    function isLekPageView() {
+        return Array.from(document.querySelectorAll("h1")).some(heading =>
+            heading.textContent.trim().toUpperCase() === "LERNERFOLGSKONTROLLEN"
+        );
+    }
+
+    function isTaskListPage() {
 
         const headings =
             document.querySelectorAll(
@@ -723,6 +740,10 @@
                     .trim()
                     .toUpperCase() ===
                 "PROJEKTABGABEN"
+                || heading.textContent
+                    .trim()
+                    .toUpperCase() ===
+                "LERNERFOLGSKONTROLLEN"
             ) {
                 return true;
             }
@@ -788,9 +809,7 @@
 
     function createButton() {
 
-        if (
-            !isProjectAbgabenPage()
-        ) {
+        if (!isTaskListPage()) {
             return;
         }
 
@@ -854,7 +873,19 @@
 
         button.addEventListener(
             "click",
-            sendTasks
+            () => {
+                sendTasks().catch(error => {
+                    console.error(
+                        "Unerwarteter Fehler beim Import:",
+                        error
+                    );
+
+                    alert(
+                        "Beim Import ist ein unerwarteter Fehler aufgetreten.\n\n" +
+                        error.message
+                    );
+                });
+            }
         );
 
         document.body.appendChild(
@@ -884,9 +915,7 @@
 
     function updatePageState() {
 
-        if (
-            isProjectAbgabenPage()
-        ) {
+        if (isTaskListPage()) {
 
             createButton();
 
@@ -955,6 +984,8 @@
 
     async function sendTasks() {
 
+        const isLekPage = isLekPageView();
+
         if (!API_TOKEN) {
 
             alert(
@@ -966,7 +997,7 @@
         }
 
         const tasks =
-            getLmsTasks();
+            getLmsTasks(isLekPage);
 
         if (
             tasks.length === 0
@@ -991,8 +1022,9 @@
             projects =
                 await getProjects();
 
-            tags =
-                await getTags();
+            tags = isLekPage
+                ? []
+                : await getTags();
 
         } catch (error) {
 
@@ -1020,18 +1052,18 @@
 
             if (
                 !groupedTasks.has(
-                    task.prefix
+                    isLekPage ? "LEKs" : task.prefix
                 )
             ) {
 
                 groupedTasks.set(
-                    task.prefix,
+                    isLekPage ? "LEKs" : task.prefix,
                     []
                 );
             }
 
             groupedTasks
-                .get(task.prefix)
+                .get(isLekPage ? "LEKs" : task.prefix)
                 .push(task);
         }
 
@@ -1047,32 +1079,28 @@
             of groupedTasks
         ) {
 
-            const project =
-                findProject(
-                    prefix,
-                    projects
-                );
+            const project = isLekPage
+                ? findLekProject(projects)
+                : findProject(prefix, projects);
 
-            const tag =
-                findTag(
-                    prefix,
-                    tags
-                );
+            const tag = isLekPage
+                ? null
+                : findTag(prefix, tags);
 
             overview +=
-                `${prefix}: ${prefixTasks.length} Aufgabe(n)\n`;
+                `${isLekPage ? "LEKs" : prefix}: ${prefixTasks.length} Aufgabe(n)\n`;
 
             overview +=
-                `  Projekt: ${
-                    project
-                        ? project.title
-                        : "NICHT GEFUNDEN"
+                `  Projekt: ${project
+                    ? project.title
+                    : "NICHT GEFUNDEN"
                 }\n`;
 
             overview +=
-                `  Tag: ${
-                    tag
-                        ? tag.title
+                `  Tag: ${tag
+                    ? tag.title
+                    : isLekPage
+                        ? "nicht benötigt"
                         : "NICHT VORHANDEN"
                 }\n\n`;
         }
@@ -1118,11 +1146,9 @@
             of groupedTasks
         ) {
 
-            const project =
-                findProject(
-                    prefix,
-                    projects
-                );
+            const project = isLekPage
+                ? findLekProject(projects)
+                : findProject(prefix, projects);
 
             if (!project) {
 
@@ -1136,13 +1162,11 @@
                 continue;
             }
 
-            const tag =
-                findTag(
-                    prefix,
-                    tags
-                );
+            const tag = isLekPage
+                ? null
+                : findTag(prefix, tags);
 
-            if (!tag) {
+            if (!isLekPage && !tag) {
 
                 console.warn(
                     `Kein Tag ${prefix} gefunden.`
@@ -1277,21 +1301,20 @@
                     // Subtask "erledigt"
                     // --------------------------------------------
 
-                    try {
+                    if (!isLekPage) {
+                        try {
+                            await createDoneSubtask(
+                                createdTask.id
+                            );
 
-                        await createDoneSubtask(
-                            createdTask.id
-                        );
-
-                        subtasksCreated++;
-
-                    } catch (error) {
-
-                        console.error(
-                            "Unteraufgabe konnte nicht erstellt werden:",
-                            task.title,
-                            error
-                        );
+                            subtasksCreated++;
+                        } catch (error) {
+                            console.error(
+                                "Unteraufgabe konnte nicht erstellt werden:",
+                                task.title,
+                                error
+                            );
+                        }
                     }
 
                     // --------------------------------------------
